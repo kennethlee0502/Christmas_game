@@ -12,7 +12,11 @@ const StartScreen = ({ onStart }) => {
   const [assetsLoaded, setAssetsLoaded] = useState(false);
   const canInteractRef = useRef(false);
 
-  // 内部分辨率保持 800x400，用于像素绘制
+  // === 新增：音乐合成器 Ref ===
+  const introAudioCtxRef = useRef(null);
+  const isIntroPlayingRef = useRef(false);
+
+  // 内部分辨率保持 800x400 (2:1 比例)，用于像素绘制
   const INTERNAL_WIDTH = 800;
   const INTERNAL_HEIGHT = 400;
 
@@ -30,6 +34,179 @@ const StartScreen = ({ onStart }) => {
     WHITE: "#ffffff",
     BLACK: "#000000",
   };
+
+  // =========================================================
+  // ★★★ 新增部分：代码生成迪斯科音乐 (Web Audio API) ★★★
+  // =========================================================
+  useEffect(() => {
+    const initIntroMusic = () => {
+      // 防止重复初始化
+      if (introAudioCtxRef.current) return;
+
+      const AudioContext = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AudioContext();
+      introAudioCtxRef.current = ctx;
+
+      // 1. 乐器：合成器贝斯 (Sawtooth波形)
+      const playBass = (freq, time, dur) => {
+        if (ctx.state === "suspended") ctx.resume();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        const filter = ctx.createBiquadFilter();
+
+        osc.type = "sawtooth";
+        osc.frequency.setValueAtTime(freq, time);
+
+        // 低通滤波器，让声音更厚重
+        filter.type = "lowpass";
+        filter.frequency.setValueAtTime(800, time);
+        filter.frequency.exponentialRampToValueAtTime(200, time + dur);
+
+        gain.gain.setValueAtTime(0.3, time);
+        gain.gain.exponentialRampToValueAtTime(0.01, time + dur);
+
+        osc.connect(filter);
+        filter.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(time);
+        osc.stop(time + dur);
+      };
+
+      // 2. 乐器：底鼓 (Kick Drum)
+      const playKick = (time) => {
+        if (ctx.state === "suspended") ctx.resume();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.frequency.setValueAtTime(150, time);
+        osc.frequency.exponentialRampToValueAtTime(0.01, time + 0.5);
+        gain.gain.setValueAtTime(0.8, time);
+        gain.gain.exponentialRampToValueAtTime(0.01, time + 0.5);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(time);
+        osc.stop(time + 0.5);
+      };
+
+      // 3. 乐器：军鼓/拍手 (Snare/Clap)
+      const playSnare = (time) => {
+        if (ctx.state === "suspended") ctx.resume();
+        const noiseBuffer = ctx.createBuffer(
+          1,
+          ctx.sampleRate * 0.1,
+          ctx.sampleRate
+        );
+        const output = noiseBuffer.getChannelData(0);
+        for (let i = 0; i < output.length; i++) {
+          output[i] = Math.random() * 2 - 1;
+        }
+        const noise = ctx.createBufferSource();
+        noise.buffer = noiseBuffer;
+        const noiseFilter = ctx.createBiquadFilter();
+        noiseFilter.type = "highpass";
+        noiseFilter.frequency.value = 1000;
+        const noiseGain = ctx.createGain();
+        noiseGain.gain.setValueAtTime(0.4, time);
+        noiseGain.gain.exponentialRampToValueAtTime(0.01, time + 0.1);
+        noise.connect(noiseFilter);
+        noiseFilter.connect(noiseGain);
+        noiseGain.connect(ctx.destination);
+        noise.start(time);
+      };
+
+      // 4. 编曲：迪斯科循环 (120 BPM)
+      // 贝斯线：C minor pentatonicish funky line
+      const bassLine = [
+        65.41,
+        0,
+        65.41,
+        0,
+        130.81,
+        0,
+        116.54,
+        98.0, // C2, C3, Bb2, G2
+        65.41,
+        0,
+        65.41,
+        77.78,
+        0,
+        0,
+        0,
+        0, // C2, Eb2
+      ];
+
+      let noteIndex = 0;
+      let nextNoteTime = ctx.currentTime;
+      const tempo = 120;
+      const secondsPerBeat = 60.0 / tempo;
+      const quarterNoteTime = secondsPerBeat;
+
+      const scheduler = () => {
+        // 预调度 0.1秒内的音符
+        while (nextNoteTime < ctx.currentTime + 0.1) {
+          // 播放底鼓 (每拍一下: 1, 2, 3, 4) - 典型的 "Four on the floor"
+          if (noteIndex % 2 === 0) {
+            // 这里的索引是8分音符，所以%2是4分音符
+            playKick(nextNoteTime);
+          }
+          // 播放军鼓 (每隔一拍: 2, 4)
+          if (noteIndex % 4 === 2) {
+            playSnare(nextNoteTime);
+          }
+
+          // 播放贝斯 (8分音符律动)
+          const freq = bassLine[noteIndex % bassLine.length];
+          if (freq > 0) {
+            playBass(freq, nextNoteTime, quarterNoteTime / 2);
+          }
+
+          // 推进时间 (8分音符)
+          nextNoteTime += quarterNoteTime / 2;
+          noteIndex++;
+        }
+
+        if (isIntroPlayingRef.current) {
+          requestAnimationFrame(scheduler);
+        }
+      };
+
+      // 启动
+      if (!isIntroPlayingRef.current) {
+        isIntroPlayingRef.current = true;
+        scheduler();
+      }
+    };
+
+    // 尝试初始化音乐
+    // 注意：浏览器通常需要用户交互(点击)后才允许播放声音
+    // 如果你从 Splash Screen 点击进来，声音会自动播放
+    initIntroMusic();
+
+    // 监听任意点击来“解冻”音频上下文（如果被浏览器阻止了自动播放）
+    const unlockAudio = () => {
+      if (
+        introAudioCtxRef.current &&
+        introAudioCtxRef.current.state === "suspended"
+      ) {
+        introAudioCtxRef.current.resume();
+      }
+    };
+    window.addEventListener("click", unlockAudio);
+    window.addEventListener("keydown", unlockAudio);
+
+    return () => {
+      // 清理：组件卸载时停止音乐，销毁上下文
+      isIntroPlayingRef.current = false;
+      if (introAudioCtxRef.current) {
+        introAudioCtxRef.current.close();
+        introAudioCtxRef.current = null;
+      }
+      window.removeEventListener("click", unlockAudio);
+      window.removeEventListener("keydown", unlockAudio);
+    };
+  }, []);
+  // =========================================================
+  // ★★★ 音乐部分结束 ★★★
+  // =========================================================
 
   // 1. 初始化资源和粒子系统
   useEffect(() => {
@@ -66,7 +243,7 @@ const StartScreen = ({ onStart }) => {
   // 2. 绘制辅助函数
   const drawRect = (ctx, x, y, w, h, color) => {
     ctx.fillStyle = color;
-    ctx.fillRect(x, y, w, h);
+    ctx.fillRect(Math.floor(x), Math.floor(y), Math.floor(w), Math.floor(h));
   };
 
   // 绘制像素圣诞树
@@ -177,7 +354,7 @@ const StartScreen = ({ onStart }) => {
     drawChristmasTree(ctx, 400, 250, 0.6); // 远景中间的树
   };
 
-  // 4. 舞蹈动作计算 (保持不变)
+  // 4. 舞蹈动作计算
   const calculateDancePose = (timer) => {
     const cycle = timer % 600;
     let offsetX = 0,
@@ -212,7 +389,10 @@ const StartScreen = ({ onStart }) => {
     const canvas = canvasRef.current;
     if (!canvas || !avatarRef.current) return;
     const ctx = canvas.getContext("2d");
+
+    // 关键：关闭平滑，保持像素锐利
     ctx.imageSmoothingEnabled = false;
+
     danceTimerRef.current++;
 
     // 绘制背景
@@ -225,7 +405,7 @@ const StartScreen = ({ onStart }) => {
         drawRect(ctx, light.x, light.y, 8, 4, light.color);
     });
 
-    // 绘制特工 (现在是红色的了!)
+    // 绘制特工
     const centerX = INTERNAL_WIDTH / 2;
     const centerY = INTERNAL_HEIGHT - 80;
     const avatarSize = 128;
@@ -235,7 +415,6 @@ const StartScreen = ({ onStart }) => {
     ctx.translate(centerX + pose.offsetX, centerY + pose.offsetY);
     ctx.rotate(pose.rotation);
     ctx.scale(pose.scaleX, pose.scaleY);
-    // 添加一点阴影让他在地板上更真实
     ctx.fillStyle = "rgba(0,0,0,0.3)";
     ctx.beginPath();
     ctx.ellipse(0, avatarSize / 2 - 5, 40, 10, 0, 0, Math.PI * 2);
@@ -270,6 +449,14 @@ const StartScreen = ({ onStart }) => {
 
   const handleInteract = () => {
     if (!canInteractRef.current) return;
+
+    // 停止 Intro 音乐
+    if (introAudioCtxRef.current) {
+      introAudioCtxRef.current.close();
+      introAudioCtxRef.current = null;
+    }
+    isIntroPlayingRef.current = false;
+
     AudioEngine.init();
     AudioEngine.playBGM("menu");
     onStart();
@@ -288,17 +475,19 @@ const StartScreen = ({ onStart }) => {
 
   return (
     <div style={styles.container}>
-      <canvas
-        ref={canvasRef}
-        width={INTERNAL_WIDTH}
-        height={INTERNAL_HEIGHT}
-        style={styles.canvas}
-      />
-      <div style={styles.uiLayer}>
-        {/* 使用像素风格字体的标题 */}
-        <h1 style={styles.title}>AGENT YAN</h1>
-        <p style={styles.subtitle}>CHRISTMAS MISSION</p>
-        <p style={styles.blinkText}>PRESS ANY KEY TO START</p>
+      {/* 游戏画面容器，用于保持比例 */}
+      <div style={styles.gameArea}>
+        <canvas
+          ref={canvasRef}
+          width={INTERNAL_WIDTH}
+          height={INTERNAL_HEIGHT}
+          style={styles.canvas}
+        />
+        <div style={styles.uiLayer}>
+          <h1 style={styles.title}>AGENT K</h1>
+          <p style={styles.subtitle}>CHRISTMAS MISSION</p>
+          <p style={styles.blinkText}>PRESS ANY KEY TO START</p>
+        </div>
       </div>
     </div>
   );
@@ -308,23 +497,42 @@ const StartScreen = ({ onStart }) => {
 const pixelFontFamily = '"Press Start 2P", "Courier New", monospace';
 
 const styles = {
+  // 1. 全屏黑色背景容器
   container: {
+    position: "fixed",
+    top: 0,
+    left: 0,
+    width: "100vw",
+    height: "100vh",
+    backgroundColor: "#000",
+    display: "flex",
+    justifyContent: "center",
+    alignItems: "center",
+    zIndex: 9999,
+  },
+  // 2. 游戏画面区域，保持 2:1 比例 (800x400)
+  // 使用 max-width/height 确保画面不会被拉伸变形
+  gameArea: {
     position: "relative",
-    width: 1200,
-    height: 600,
+    width: "100%",
+    height: "100%",
+    maxWidth: "200vh", // 因为比例是 2:1 (宽:高)，所以最大宽度是高度的2倍
+    maxHeight: "50vw", // 最大高度是宽度的0.5倍
     border: "6px solid #2c3e50",
     borderRadius: "4px",
     boxShadow:
       "0 0 50px rgba(231, 76, 60, 0.5), inset 0 0 20px rgba(0,0,0,0.5)",
-    backgroundColor: "#000",
     overflow: "hidden",
+    backgroundColor: "#000",
   },
+  // 3. Canvas 填满游戏区域，并开启像素化渲染
   canvas: {
     display: "block",
     width: "100%",
     height: "100%",
-    imageRendering: "pixelated",
+    imageRendering: "pixelated", // 关键：保持像素清晰
   },
+  // 4. UI 层覆盖在游戏区域之上
   uiLayer: {
     position: "absolute",
     top: 0,
@@ -334,41 +542,48 @@ const styles = {
     display: "flex",
     flexDirection: "column",
     alignItems: "center",
-    justifyContent: "flex-start",
+    justifyContent: "flex-start", // 靠上对齐
     pointerEvents: "none",
-    paddingTop: "80px",
-    textShadow: "4px 4px 0px #000", // 全局像素阴影
+    paddingTop: "15%", // 使用百分比 padding 适应屏幕缩放
+    textShadow: "4px 4px 0px #000",
   },
   title: {
-    fontSize: "80px",
+    fontSize: "clamp(40px, 8vw, 80px)", // 响应式字体大小
     color: "#ffffff",
     margin: "0 0 10px 0",
     fontFamily: pixelFontFamily,
     letterSpacing: "4px",
   },
   subtitle: {
-    fontSize: "36px",
-    color: "#f1c40f", // 金色
+    fontSize: "clamp(18px, 4vw, 36px)", // 响应式字体大小
+    color: "#f1c40f",
     fontFamily: pixelFontFamily,
     marginTop: "0px",
     letterSpacing: "2px",
   },
   blinkText: {
     position: "absolute",
-    bottom: "60px",
-    fontSize: "24px",
+    bottom: "10%", // 相对底部位置
+    fontSize: "clamp(14px, 3vw, 24px)", // 响应式字体大小
     color: "#ffffff",
     fontFamily: pixelFontFamily,
-    animation: "blink 0.8s step-end infinite", // 使用 step-end 让闪烁更有像素感
+    animation: "blink 0.8s step-end infinite",
   },
-  loading: { color: "white", fontFamily: pixelFontFamily, fontSize: "24px" },
+  loading: {
+    color: "white",
+    fontFamily: pixelFontFamily,
+    fontSize: "24px",
+    position: "absolute",
+    top: "50%",
+    left: "50%",
+    transform: "translate(-50%, -50%)",
+  },
 };
 
 if (!document.getElementById("blink-style")) {
   const styleSheet = document.createElement("style");
   styleSheet.id = "blink-style";
   styleSheet.type = "text/css";
-  // 引入一个 Google 像素字体以获得最佳效果 (如果网络不通会回退到 Courier New)
   styleSheet.innerText = `
         @import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
         @keyframes blink { 0%, 100% { opacity: 1; } 50% { opacity: 0; } }
